@@ -1,18 +1,16 @@
 package com.uvr.hqs_phone.ui
 
 import android.widget.Toast
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Info
-import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -26,9 +24,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
-import com.uvr.hqs_phone.export.ExportManager
 import com.uvr.hqs_phone.service.DataCollectionService
-import kotlinx.coroutines.launch
 
 private val BgDark       = Color(0xFF0D1117)
 private val SurfaceDark  = Color(0xFF161B22)
@@ -42,19 +38,20 @@ private val TextSecondary = Color(0xFF8B949E)
 @Composable
 fun SettingsScreen(
     onBack: () -> Unit,
+    onRestartOnboarding: () -> Unit,
     vm: MainViewModel = viewModel()
 ) {
     val context = LocalContext.current
-    val scope = rememberCoroutineScope()
 
     val rawParticipantId by vm.participantId.collectAsStateWithLifecycle()
     val formattedId by vm.formattedParticipantId.collectAsStateWithLifecycle()
     val unsyncedCount by vm.unsyncedCount.collectAsStateWithLifecycle()
     val isLoading by vm.isLoading.collectAsStateWithLifecycle()
-    var exportStatus by remember { mutableStateOf("") }
 
     // Dialog state for editing the participant ID
     var showEditDialog by remember { mutableStateOf(false) }
+    var showClearUploadedDialog by remember { mutableStateOf(false) }
+    var showFreshTestResetDialog by remember { mutableStateOf(false) }
 
     // ── One-time event collector ──────────────────────────────────────────
     LaunchedEffect(Unit) {
@@ -62,21 +59,7 @@ fun SettingsScreen(
             when (event) {
                 is SyncUiEvent.ShowToast ->
                     Toast.makeText(context, event.message, Toast.LENGTH_LONG).show()
-            }
-        }
-    }
-
-    val createDocumentLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.CreateDocument("text/csv")
-    ) { uri ->
-        if (uri != null) {
-            scope.launch {
-                try {
-                    ExportManager.exportAll(context, uri)
-                    exportStatus = "✓ Export successful"
-                } catch (e: Exception) {
-                    exportStatus = "✗ Export failed: ${e.message}"
-                }
+                SyncUiEvent.RestartOnboarding -> onRestartOnboarding()
             }
         }
     }
@@ -93,6 +76,69 @@ fun SettingsScreen(
         )
     }
 
+    if (showClearUploadedDialog) {
+        AlertDialog(
+            onDismissRequest = { showClearUploadedDialog = false },
+            title = { Text("Clear uploaded local records?") },
+            text = {
+                Text(
+                    "This deletes only records that were already uploaded. " +
+                            "Records still pending sync will stay on this phone."
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        vm.clearUploadedLocalRecords()
+                        showClearUploadedDialog = false
+                    }
+                ) {
+                    Text("Delete")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showClearUploadedDialog = false }) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
+
+    if (showFreshTestResetDialog) {
+        AlertDialog(
+            onDismissRequest = { showFreshTestResetDialog = false },
+            title = {
+                Text(
+                    "Reset app? (모두 초기화할래?)",
+                    fontSize = 18.sp,
+                    maxLines = 1,
+                    softWrap = false
+                )
+            },
+            text = {
+                Text(
+                    "This clears the participant ID, onboarding state, and all local records on this phone."
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        vm.resetForFreshTest()
+                        showFreshTestResetDialog = false
+                    },
+                    enabled = !isLoading
+                ) {
+                    Text("Reset")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showFreshTestResetDialog = false }) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
+
     Scaffold(
         containerColor = BgDark,
         topBar = {
@@ -100,11 +146,12 @@ fun SettingsScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     .background(SurfaceDark)
+                    .statusBarsPadding()
                     .padding(horizontal = 8.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 IconButton(onClick = onBack) {
-                    Icon(Icons.Default.ArrowBack, contentDescription = "Back", tint = TextPrimary)
+                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = TextPrimary)
                 }
                 Text(
                     "Settings",
@@ -233,7 +280,7 @@ fun SettingsScreen(
                 }
             }
 
-            // ── Local CSV Export ──────────────────────────────────────────
+            // ── Local Data Cleanup ────────────────────────────────────────
             Card(
                 modifier = Modifier.fillMaxWidth(),
                 colors = CardDefaults.cardColors(containerColor = CardDark),
@@ -241,36 +288,69 @@ fun SettingsScreen(
             ) {
                 Column(modifier = Modifier.padding(20.dp)) {
                     Text(
-                        "Data Export", color = TextPrimary,
-                        fontWeight = FontWeight.Bold, fontSize = 15.sp
+                        "Local Storage",
+                        color = TextPrimary,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 15.sp
                     )
                     Spacer(Modifier.height(8.dp))
                     Text(
-                        "Export the complete study log as a local CSV file.",
-                        color = TextSecondary, fontSize = 13.sp, lineHeight = 18.sp
+                        "Clear records that were already uploaded to Firebase. " +
+                                "Pending records are kept until a successful sync.",
+                        color = TextSecondary,
+                        fontSize = 13.sp,
+                        lineHeight = 18.sp
                     )
                     Spacer(Modifier.height(16.dp))
-                    Button(
-                        onClick = {
-                            scope.launch {
-                                val filename = ExportManager.suggestedFilename(context)
-                                createDocumentLauncher.launch(filename)
-                            }
-                        },
-                        colors = ButtonDefaults.buttonColors(containerColor = AccentGreen),
+                    OutlinedButton(
+                        onClick = { showClearUploadedDialog = true },
                         shape = RoundedCornerShape(10.dp),
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Icon(
-                            Icons.Default.Share, contentDescription = null,
+                            Icons.Default.Delete,
+                            contentDescription = null,
                             modifier = Modifier.size(18.dp)
                         )
                         Spacer(Modifier.width(8.dp))
-                        Text("Export Study Data", fontWeight = FontWeight.SemiBold)
+                        Text("Clear Uploaded Local Records", fontWeight = FontWeight.SemiBold)
                     }
-                    if (exportStatus.isNotEmpty()) {
-                        Spacer(Modifier.height(8.dp))
-                        Text(exportStatus, color = AccentGreen, fontSize = 13.sp)
+                }
+            }
+
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                colors = CardDefaults.cardColors(containerColor = CardDark),
+                shape = RoundedCornerShape(16.dp)
+            ) {
+                Column(modifier = Modifier.padding(20.dp)) {
+                    Text(
+                        "Reset App (모두 초기화)",
+                        color = TextPrimary,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 15.sp
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        "Clear this phone's local app data and start again from onboarding.",
+                        color = TextSecondary,
+                        fontSize = 13.sp,
+                        lineHeight = 18.sp
+                    )
+                    Spacer(Modifier.height(16.dp))
+                    OutlinedButton(
+                        onClick = { showFreshTestResetDialog = true },
+                        enabled = !isLoading,
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Icon(
+                            Icons.Default.Delete,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text("Reset App (모두 초기화)", fontWeight = FontWeight.SemiBold)
                     }
                 }
             }

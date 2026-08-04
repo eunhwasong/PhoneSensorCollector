@@ -7,6 +7,8 @@
 /.idea/workspace.xml
 /.idea/navEditor.xml
 /.idea/assetWizardSettings.xml
+/.idea/
+/.kotlin/
 .DS_Store
 /build
 /captures
@@ -14,3 +16,16 @@
 .cxx
 local.properties
 google-services.json
+
+# Local dependencies and generated/runtime artifacts
+/node_modules/
+/outputs/
+/db_pull_*/
+/live_pull_*/
+/size_calc_pull/
+/lifelog_db_*
+/workdb_*
+/google_play_category_audit.md
+/google_play_category_audit.tsv
+/korean_app_category_candidates_*.tsv
+/requested_app_category_mapping.md

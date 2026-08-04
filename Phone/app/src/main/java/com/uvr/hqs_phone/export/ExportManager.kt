@@ -19,17 +19,31 @@ object ExportManager {
      * Dumps the entire database to a CSV at the given SAF URI.
      * Call this after receiving a URI from ActivityResultContracts.CreateDocument.
      */
-    suspend fun exportAll(context: Context, uri: Uri) = withContext(Dispatchers.IO) {
+    suspend fun exportAll(
+        context: Context,
+        uri: Uri
+    ) = withContext(Dispatchers.IO) {
         val dao = LifelogDatabase.getDatabase(context).lifelogDao()
         val rows = dao.getAll()
 
         context.contentResolver.openOutputStream(uri)?.bufferedWriter()?.use { writer ->
-            writer.write("Date,Category,Name,Start Time,End Time,Duration(ms)\n")
+            writer.write("Date,Category,Display Name,Google Play Category,Research Primary Category,Secondary Tags,Social Direction,Start Time (KST),End Time (KST),Duration (seconds),Duration (readable),Duration (ms)\n")
             rows.forEach { row ->
-                writer.write(
-                    "${row.date},${row.category},\"${row.name}\"," +
-                            "${row.startTime},${row.endTime},${row.duration}\n"
+                val values = listOf(
+                    row.date,
+                    row.category,
+                    row.name,
+                    row.appCategory,
+                    row.researchPrimaryCategory,
+                    row.secondaryTags,
+                    row.socialDirection,
+                    KstTimeUtils.formatEpochToCsv(row.startTime),
+                    KstTimeUtils.formatEpochToCsv(row.endTime),
+                    KstTimeUtils.formatDurationSeconds(row.duration),
+                    KstTimeUtils.formatDurationMs(row.duration),
+                    row.duration.toString()
                 )
+                writer.write(values.joinToString(",") { it.toCsvValue() } + "\n")
             }
         }
         Log.d(TAG, "Exported ${rows.size} rows to $uri")
@@ -44,5 +58,10 @@ object ExportManager {
         val formattedId = UserPreferences.formattedParticipantId(rawId)
         val dateStr = KstTimeUtils.nowKst().toLocalDate().format(COMPACT_DATE_FMT)
         return "Lifelog_${formattedId}_${dateStr}.csv"
+    }
+
+    private fun String.toCsvValue(): String {
+        val escaped = replace("\"", "\"\"")
+        return "\"$escaped\""
     }
 }

@@ -4,7 +4,6 @@ import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
-import androidx.activity.enableEdgeToEdge
 import androidx.compose.runtime.*
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.lifecycleScope
@@ -35,10 +34,13 @@ class MainActivity : ComponentActivity() {
             return
         }
 
-        // Start the foreground tracking service
-        startForegroundService(Intent(this, DataCollectionService::class.java))
+        val experimentActive = runBlocking {
+            UserPreferences.isExperimentActiveToday(applicationContext)
+        }
+        if (experimentActive) {
+            startForegroundService(Intent(this, DataCollectionService::class.java))
+        }
 
-        enableEdgeToEdge()
         setContent {
             HQSphoneTheme {
                 val navController = rememberNavController()
@@ -50,7 +52,15 @@ class MainActivity : ComponentActivity() {
                     }
                     composable("settings") {
                         SettingsScreen(
-                            onBack = { navController.popBackStack() }
+                            onBack = { navController.popBackStack() },
+                            onRestartOnboarding = {
+                                startActivity(
+                                    Intent(this@MainActivity, OnboardingActivity::class.java).apply {
+                                        flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK
+                                    }
+                                )
+                                finish()
+                            }
                         )
                     }
                 }

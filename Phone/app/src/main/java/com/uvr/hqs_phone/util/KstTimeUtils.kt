@@ -6,6 +6,7 @@ import java.time.LocalTime
 import java.time.ZoneId
 import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
+import java.util.Locale
 
 object KstTimeUtils {
 
@@ -15,6 +16,9 @@ object KstTimeUtils {
     fun nowKst(): ZonedDateTime = ZonedDateTime.now(KST)
 
     fun todayKstString(): String = nowKst().toLocalDate().format(DATE_FMT)
+
+    fun shiftDate(date: String, days: Long): String =
+        LocalDate.parse(date, DATE_FMT).plusDays(days).format(DATE_FMT)
 
     fun epochToKstDate(epochMs: Long): String =
         Instant.ofEpochMilli(epochMs).atZone(KST).toLocalDate().format(DATE_FMT)
@@ -72,6 +76,12 @@ object KstTimeUtils {
         return Instant.ofEpochMilli(epochMs).atZone(KST).format(fmt)
     }
 
+    fun formatEpochToCsv(epochMs: Long): String {
+        if (epochMs <= 0L) return ""
+        val fmt = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss 'KST'")
+        return Instant.ofEpochMilli(epochMs).atZone(KST).format(fmt)
+    }
+
     /** Formats epoch ms as "HH:mm" in KST — used for call time-range display. */
     fun formatEpochToTime(epochMs: Long): String {
         val fmt = DateTimeFormatter.ofPattern("HH:mm")
@@ -84,5 +94,10 @@ object KstTimeUtils {
         val m = (totalSec % 3600) / 60
         val s = totalSec % 60
         return if (h > 0) "${h}h ${m}m" else if (m > 0) "${m}m ${s}s" else "${s}s"
+    }
+
+    fun formatDurationSeconds(durationMs: Long): String {
+        val seconds = durationMs / 1000.0
+        return String.format(Locale.US, "%.3f sec", seconds)
     }
 }

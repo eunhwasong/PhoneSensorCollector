@@ -8,6 +8,7 @@ import android.content.pm.PackageManager
 import android.util.Log
 import com.uvr.hqs_phone.data.db.LifelogDatabase
 import com.uvr.hqs_phone.data.db.LifelogEntity
+import com.uvr.hqs_phone.privacy.AppCategoryMapper
 import com.uvr.hqs_phone.util.KstTimeUtils
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -18,7 +19,10 @@ class DigitalTracker(private val context: Context) {
 
     companion object {
         private const val TAG = "DigitalTracker"
-        private const val POLL_INTERVAL_MS = 4_000L
+        private const val PREFS = "digital_tracking_state"
+        private const val LAST_POLL_TIME_MS = "last_poll_time_ms"
+        private const val POLL_INTERVAL_MS = 10_000L
+        private const val BACKFILL_WINDOW_MS = 6 * 60 * 60 * 1000L
         /** Minimum session length to record (filters sub-second noise). */
         private const val MIN_SESSION_MS = 1_000L
     }
@@ -34,8 +38,27 @@ class DigitalTracker(private val context: Context) {
     private var currentActivePackage: String? = null
     private var currentSessionStartTime: Long = 0L
 
-    private var lastPollTime = System.currentTimeMillis() - POLL_INTERVAL_MS
+    private var lastPollTime = initialLastPollTime()
     private val homeLauncherPackage: String = resolveHomeLauncher()
+
+    private fun initialLastPollTime(): Long {
+        val now = System.currentTimeMillis()
+        val stored = context.applicationContext
+            .getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getLong(LAST_POLL_TIME_MS, 0L)
+        return when {
+            stored in 1 until now -> stored
+            else -> now - BACKFILL_WINDOW_MS
+        }
+    }
+
+    private fun rememberLastPollTime(timestamp: Long) {
+        context.applicationContext
+            .getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .edit()
+            .putLong(LAST_POLL_TIME_MS, timestamp)
+            .apply()
+    }
 
     private fun resolveHomeLauncher(): String {
         val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)
@@ -57,63 +80,67 @@ class DigitalTracker(private val context: Context) {
 
     /** Runs as a continuous suspend loop; call from a CoroutineScope on Dispatchers.IO. */
     suspend fun runLoop() = withContext(Dispatchers.IO) {
-        val dao = LifelogDatabase.getDatabase(context).lifelogDao()
-        Log.d(TAG, "Digital tracker loop started")
+        Log.d(TAG, "Digital tracker loop started from ${KstTimeUtils.formatEpochToCsv(lastPollTime)}")
 
         while (isActive) {
-            val now = System.currentTimeMillis()
-            try {
-                val events = usageStatsManager.queryEvents(lastPollTime, now)
-                val event = UsageEvents.Event()
-
-                while (events.hasNextEvent()) {
-                    events.getNextEvent(event)
-                    val pkg = event.packageName ?: continue
-                    if (shouldIgnorePackage(pkg)) continue
-
-                    when (event.eventType) {
-                        UsageEvents.Event.ACTIVITY_RESUMED -> {
-                            if (pkg == currentActivePackage) {
-                                // ── SAME app resumed (e.g. orientation change): IGNORE ──
-                                Log.v(TAG, "Ignored re-resume for same package: $pkg")
-                                continue
-                            }
-
-                            // ── DIFFERENT app came to foreground ──────────────────────
-                            // First, finalize the previous session (if any)
-                            val prevPkg = currentActivePackage
-                            if (prevPkg != null && currentSessionStartTime > 0L) {
-                                saveSession(dao, prevPkg, currentSessionStartTime, event.timeStamp)
-                            }
-
-                            // Start tracking the new foreground app
-                            currentActivePackage = pkg
-                            currentSessionStartTime = event.timeStamp
-                            Log.d(TAG, "Started session: $pkg")
-                        }
-
-                        UsageEvents.Event.ACTIVITY_PAUSED -> {
-                            if (pkg != currentActivePackage) {
-                                // Stale event for a non-active package — ignore
-                                continue
-                            }
-
-                            // Finalize the active session
-                            saveSession(dao, pkg, currentSessionStartTime, event.timeStamp)
-
-                            // Reset state
-                            currentActivePackage = null
-                            currentSessionStartTime = 0L
-                            Log.d(TAG, "Ended session: $pkg")
-                        }
-                    }
-                }
-            } catch (e: Exception) {
-                Log.e(TAG, "Error in digital poll: ${e.message}")
-            }
-
-            lastPollTime = now
+            backfillRecentUsage()
             delay(POLL_INTERVAL_MS)
+        }
+    }
+
+    suspend fun backfillRecentUsage() = withContext(Dispatchers.IO) {
+        val dao = LifelogDatabase.getDatabase(context).lifelogDao()
+        val now = System.currentTimeMillis()
+        try {
+            processUsageEvents(dao, lastPollTime, now)
+            lastPollTime = now
+            rememberLastPollTime(now)
+        } catch (e: Exception) {
+            Log.e(TAG, "Error in digital backfill: ${e.message}", e)
+        }
+    }
+
+    private suspend fun processUsageEvents(
+        dao: com.uvr.hqs_phone.data.db.LifelogDao,
+        fromMs: Long,
+        toMs: Long
+    ) {
+        val events = usageStatsManager.queryEvents(fromMs, toMs)
+        val event = UsageEvents.Event()
+
+        while (events.hasNextEvent()) {
+            events.getNextEvent(event)
+            val pkg = event.packageName ?: continue
+            if (shouldIgnorePackage(pkg)) continue
+
+            when (event.eventType) {
+                UsageEvents.Event.ACTIVITY_RESUMED -> {
+                    if (pkg == currentActivePackage) {
+                        Log.v(TAG, "Ignored re-resume for same package: $pkg")
+                        continue
+                    }
+
+                    val prevPkg = currentActivePackage
+                    if (prevPkg != null && currentSessionStartTime > 0L) {
+                        saveSession(dao, prevPkg, currentSessionStartTime, event.timeStamp)
+                    }
+
+                    currentActivePackage = pkg
+                    currentSessionStartTime = event.timeStamp
+                    Log.d(TAG, "Started session: $pkg")
+                }
+
+                UsageEvents.Event.ACTIVITY_PAUSED -> {
+                    if (pkg != currentActivePackage) {
+                        continue
+                    }
+
+                    saveSession(dao, pkg, currentSessionStartTime, event.timeStamp)
+                    currentActivePackage = null
+                    currentSessionStartTime = 0L
+                    Log.d(TAG, "Ended session: $pkg")
+                }
+            }
         }
     }
 
@@ -126,20 +153,29 @@ class DigitalTracker(private val context: Context) {
     ) {
         if (endMs - startMs < MIN_SESSION_MS) return
         val label = getAppLabel(pkg)
+        val appCategory = AppCategoryMapper.infoFor(pkg, label)
         val segments = KstTimeUtils.splitAtMidnight(startMs, endMs)
         for ((date, start, end) in segments) {
-            dao.insert(
+            val insertedId = dao.insertDigitalIfAbsent(
                 LifelogEntity(
                     date = date,
                     category = "DIGITAL",
-                    name = label,
+                    name = appCategory.googlePlayCategory,
                     startTime = start,
                     endTime = end,
-                    duration = end - start
+                    duration = end - start,
+                    rawName = "",
+                    appPackageName = "",
+                    appCategory = appCategory.googlePlayCategory,
+                    researchPrimaryCategory = appCategory.researchPrimaryCategory,
+                    secondaryTags = appCategory.secondaryTags
                 )
             )
+            if (insertedId < 0L) {
+                Log.d(TAG, "Skipped duplicate digital session: ${appCategory.googlePlayCategory} $start-$end")
+            }
         }
-        Log.d(TAG, "Saved: $label  ${endMs - startMs}ms")
+        Log.d(TAG, "Saved digital category: ${appCategory.googlePlayCategory}  ${endMs - startMs}ms")
     }
 
     /** Flush the currently active session to DB on service stop. */

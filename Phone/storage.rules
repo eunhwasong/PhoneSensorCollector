@@ -1,0 +1,25 @@
+rules_version = '2';
+
+service firebase.storage {
+  match /b/{bucket}/o {
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isParticipantPath(participantId) {
+      return participantId.matches('P[0-9]+');
+    }
+
+    function isPhoneDataCsv(participantId, fileName) {
+      return fileName.matches(participantId + '_[0-9]{4}-[0-9]{2}-[0-9]{2}_phone_data\\.csv') ||
+        fileName.matches(participantId + '_[0-9]{4}-[0-9]{2}-[0-9]{2}_phone_data_raw\\.csv') ||
+        fileName.matches(participantId + '_[0-9]{4}-[0-9]{2}-[0-9]{2}_phone_data_category\\.csv');
+    }
+
+    match /backups/{participantId}/PhoneSensorCollector/{fileName} {
+      allow read, write: if isSignedIn() &&
+        isParticipantPath(participantId) &&
+        isPhoneDataCsv(participantId, fileName);
+    }
+  }
+}
