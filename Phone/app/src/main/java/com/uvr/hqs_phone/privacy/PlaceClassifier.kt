@@ -11,7 +11,6 @@ object PlaceClassifier {
     private const val ANCHORS_KEY = "place_anchors_v1"
     private const val ANCHOR_RADIUS_METERS = 200.0
     private const val MAX_ACCEPTED_ACCURACY_METERS = 200f
-    private const val MAX_ANCHORS = 20
     private const val CONFIRMED_SUPPORT_COUNT = 2
 
     @Synchronized
@@ -43,10 +42,6 @@ object PlaceClassifier {
                 anchor.label,
                 "matched_existing_anchor;distance_m=${distance.roundToInt()};support=${anchor.supportCount};confidence=$confidence"
             )
-        }
-
-        if (anchors.size >= MAX_ANCHORS) {
-            return PlaceClassification("other", "outside_known_anchors;max_anchors_reached")
         }
 
         val newAnchor = PlaceAnchor(
